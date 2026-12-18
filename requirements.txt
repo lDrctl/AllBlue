@@ -1,0 +1,5 @@
+streamlit>=1.68,<2
+pandas>=2.2,<4
+requests>=2.32,<3
+python-dateutil>=2.9,<3
+altair>=5.4,<7

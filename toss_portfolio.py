@@ -1,0 +1,161 @@
+"""Persist and show Toss holdings using the AllBlue dashboard."""
+
+import json
+import sqlite3
+from contextlib import closing
+from dataclasses import asdict
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+import streamlit as st
+
+from allblue_portfolio_dashboard import render_home, render_portfolio
+from toss_api import BuyingPower, ExchangeRate, TossApiError, TossHolding, fetch_buying_power, fetch_exchange_rate, fetch_holdings
+from toss_login import connection_controls, reset_toss_session
+
+
+DB_PATH = Path(__file__).parent / ".allblue" / "portfolio.sqlite3"
+HOLDING_NUMBERS = ("quantity", "average_price", "last_price", "value", "gain", "return_rate")
+
+
+def _database():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    return closing(sqlite3.connect(DB_PATH))
+
+
+def _snapshot_table(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS latest_toss_portfolio (
+        id INTEGER PRIMARY KEY CHECK (id = 1), fetched_at TEXT NOT NULL, payload TEXT NOT NULL
+    )""")
+
+
+def save_snapshot(holdings, fetched_at, fx, *, buying_power):
+    payload = json.dumps({
+        "holdings": [asdict(item) for item in holdings],
+        "fx": {"rate": str(fx.won_per_dollar), "time": fx.timestamp.isoformat()} if fx else None,
+        "buying_power": asdict(buying_power),
+    }, ensure_ascii=False, default=str)
+    with _database() as db, db:
+        _snapshot_table(db)
+        db.execute("""INSERT INTO latest_toss_portfolio (id, fetched_at, payload) VALUES (1, ?, ?)
+            ON CONFLICT (id) DO UPDATE SET fetched_at = excluded.fetched_at, payload = excluded.payload
+            WHERE excluded.fetched_at >= latest_toss_portfolio.fetched_at""",
+                   (fetched_at.astimezone(timezone.utc).isoformat(timespec="microseconds"), payload))
+
+
+def load_snapshot():
+    with _database() as db:
+        _snapshot_table(db)
+        saved = db.execute("SELECT fetched_at, payload FROM latest_toss_portfolio WHERE id = 1").fetchone()
+    if saved is None:
+        return None
+    stamp, payload = saved
+    data = json.loads(payload)
+    try:
+        holdings = [
+            TossHolding(**{name: record[name] for name in ("name", "symbol", "currency")},
+                        **{name: Decimal(record[name]) for name in HOLDING_NUMBERS})
+            for record in data["holdings"]
+        ]
+        rate = data.get("fx")
+        fx = ExchangeRate(Decimal(rate["rate"]), datetime.fromisoformat(rate["time"])) if rate else None
+        cash = data.get("buying_power") or {}
+        power = BuyingPower(*(Decimal(cash[currency]) if cash.get(currency) is not None else None
+                              for currency in ("krw", "usd")))
+        return holdings, datetime.fromisoformat(stamp), fx, power
+    except (ValueError, TypeError, KeyError, InvalidOperation):
+        raise ValueError("Invalid holdings snapshot") from None
+
+
+def _money(value, currency, *, signed=False):
+    prefix = "+" if signed and value > 0 else ""
+    if currency == "KRW":
+        return f"{prefix}{value:,.0f}원"
+    if currency == "USD":
+        sign = "-" if value < 0 else prefix
+        return f"{sign}${abs(value):,.2f}"
+    return f"{prefix}{value:,.2f} {currency}"
+
+
+def _display_currency(key):
+    shared = "allblue_display_currency"
+
+    def remember():
+        st.session_state[shared] = st.session_state[key]
+
+    st.session_state[key] = st.session_state.get(shared, "달러")
+    return st.radio("표시 통화", ("달러", "원화"), horizontal=True, key=key,
+                    label_visibility="collapsed", on_change=remember) == "원화"
+
+
+def _row(item, show_krw, fx):
+    convert = bool(show_krw and item.currency == "USD" and fx is not None)
+    rate = fx.won_per_dollar if convert else Decimal(1)
+    currency = "KRW" if convert else item.currency
+    return {
+        "종목": item.name, "티커": item.symbol, "통화": currency,
+        "수량": f"{item.quantity.normalize():,f}",
+        "평균 매입가": _money(item.average_price * rate, currency),
+        "현재가": _money(item.last_price * rate, currency),
+        "평가금액": _money(item.value * rate, currency),
+        "평가손익": _money(item.gain * rate, currency, signed=True),
+        "수익률": f"{item.return_rate:+.2%}",
+    }
+
+
+def _color(value):
+    if value.startswith("+") and not value.startswith("+0.00"):
+        return "#ff8396"
+    if value.startswith("-"):
+        return "#7fb8ff"
+    return "#edf2fa"
+
+
+def display_portfolio(holdings, fetched_at, fx, buying_power, *, currency_key):
+    render_portfolio(holdings, fetched_at, fx, buying_power, currency_key=currency_key,
+                     currency_toggle=_display_currency, row_for_holding=_row, profit_color=_color)
+
+
+def refresh_toss_holdings(token, account):
+    try:
+        with st.spinner("보유 종목을 불러오는 중이에요."):
+            rows = fetch_holdings(token, account)
+            stamp = datetime.now(timezone.utc)
+            fx = fetch_exchange_rate(token)
+            cash = fetch_buying_power(token, account)
+    except TossApiError as error:
+        st.error(str(error))
+        return
+    st.session_state["toss_snapshot"] = account, rows, stamp, fx, cash
+    try:
+        save_snapshot(rows, stamp, fx, buying_power=cash)
+    except (OSError, sqlite3.Error):
+        st.error("보유 종목은 조회했지만 포트폴리오에 저장하지 못했어요.")
+    else:
+        st.rerun()
+
+
+def display_saved_portfolio():
+    render_home(load_snapshot, display_portfolio, refresh_toss_holdings)
+
+
+def toss_dashboard():
+    st.subheader("토스증권 보유 종목")
+    connection_controls()
+    connection = st.session_state.get("toss_connection")
+    if connection is None:
+        return
+    token, accounts = connection
+    account = accounts[0] if accounts else None
+    if len(accounts) > 1:
+        account = st.selectbox("조회할 계좌", accounts, format_func=lambda item: item.label)
+    left, right = st.columns(2)
+    if right.button("연결 해제"):
+        reset_toss_session()
+        st.rerun()
+    if left.button("보유 종목 조회", type="primary", disabled=account is None) and account is not None:
+        refresh_toss_holdings(token, account)
+    snapshot = st.session_state.get("toss_snapshot")
+    if snapshot is not None and snapshot[0] == account:
+        display_portfolio(*snapshot[1:], currency_key="toss_live_currency")
