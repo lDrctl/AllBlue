@@ -11,10 +11,10 @@ from pathlib import Path
 
 import streamlit as st
 
-from allblue_portfolio_dashboard import KST, render_home, render_portfolio
+from allblue_portfolio_dashboard import KST, render_home, render_portfolio, won_profit
 from toss_api import (
     BuyingPower, ExchangeRate, TossApiError, TossHolding, fetch_buying_power, fetch_exchange_rate, fetch_holdings,
-    refresh_holding_prices,
+    refresh_holding_prices, fetch_purchase_costs,
 )
 from toss_login import connection_controls, reset_toss_session
 
@@ -74,6 +74,8 @@ def load_snapshot():
                 retained_quote=record.get("retained_quote", False),
                 api_gain=Decimal(api_gain) if api_gain is not None else None,
                 api_return_rate=Decimal(api_return_rate) if api_return_rate is not None else None,
+                purchase_krw=Decimal(record["purchase_krw"]) if record.get("purchase_krw") is not None else None,
+                cost_status=record.get("cost_status", "원화 매입원가 미조회 · 잔고 재조회 필요"),
             ))
         rate = data.get("fx")
         fx = ExchangeRate(Decimal(rate["rate"]), datetime.fromisoformat(rate["time"])) if rate else None
@@ -110,14 +112,17 @@ def _row(item, show_krw, fx):
     convert = bool(show_krw and item.currency == "USD" and fx is not None)
     rate = fx.won_per_dollar if convert else Decimal(1)
     currency = "KRW" if convert else item.currency
+    _, gain, return_rate = won_profit(item, fx)
+    if gain is not None and currency == "USD":
+        gain /= fx.won_per_dollar
     return {
         "종목": item.name, "티커": item.symbol, "통화": currency,
         "수량": f"{item.quantity.normalize():,f}",
         "평균 매입가": _money(item.average_price * rate, currency),
         "현재가": _money(item.last_price * rate, currency),
         "평가금액": _money(item.value * rate, currency),
-        "평가손익": _money(item.gain * rate, currency, signed=True),
-        "수익률": f"{item.return_rate:+.2%}",
+        "평가손익": _money(gain, currency, signed=True) if gain is not None else "원가 확인 필요",
+        "수익률": f"{return_rate:+.2%}" if return_rate is not None else "원가 확인 필요",
         "시세 시각": item.quoted_at.astimezone(KST).strftime("%m/%d %H:%M:%S") if item.quoted_at else "잔고값",
     }
 
@@ -154,8 +159,12 @@ def display_portfolio(holdings, fetched_at, fx, buying_power, *, currency_key):
                 "거래 통화": item.currency,
                 "API 원본 손익": str(item.api_gain) if item.api_gain is not None else "잔고 재조회 필요",
                 "API 원본 수익률 (비율)": str(item.api_return_rate) if item.api_return_rate is not None else "잔고 재조회 필요",
-                "표시 손익 (거래 통화)": _money(item.gain, item.currency, signed=True),
-                "표시 수익률": f"{item.return_rate:+.2%}",
+                "거래 통화 계산 손익": _money(item.gain, item.currency, signed=True),
+                "거래 통화 계산 수익률": f"{item.return_rate:+.2%}",
+                "화면 손익 (원화)": _row(item, True, fx)["평가손익"],
+                "화면 수익률 (원화 기준)": _row(item, True, fx)["수익률"],
+                "원화 매입원가": _money(item.purchase_krw, "KRW") if item.purchase_krw is not None else "미확인",
+                "원가 확인 상태": item.cost_status,
                 "시세 시각 (KST)": item.quoted_at.astimezone(KST).strftime("%m/%d %H:%M:%S") if item.quoted_at else "—",
                 "출처": source,
             })
@@ -173,6 +182,7 @@ def refresh_toss_holdings(token, account):
                 previous = None
             rows = refresh_holding_prices(token, rows, previous[0] if previous else ())
             fx = fetch_exchange_rate(token)
+            rows = fetch_purchase_costs(token, account, rows)
             cash = fetch_buying_power(token, account)
     except TossApiError as error:
         st.error(f"보유 종목을 새로 조회하지 못했어요. {error}")

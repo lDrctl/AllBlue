@@ -12,6 +12,55 @@ from allblue_portfolio_dashboard import balance
 
 
 class PortfolioProfitLossTests(unittest.TestCase):
+    def test_positive_dollar_gain_can_have_negative_won_gain(self):
+        item = toss_api.TossHolding("Example", "EX", "USD", Decimal("2"), Decimal("100"),
+                                    Decimal("110"), Decimal("220"), Decimal("20"), Decimal("0.1"),
+                                    purchase_amount=Decimal("200"))
+        transaction = {"symbol": "EX", "currency": "USD", "assetClass": "STOCK",
+                       "transactionType": "BUY", "settled": True, "isCancellation": False,
+                       "quantity": "2", "amount": "200", "exchangeRate": "1500"}
+        # An empty page can still have a next page according to the API contract.
+        pages = [{"result": {"transactions": [], "hasNext": True, "nextCursor": "next"}},
+                 {"result": {"transactions": [transaction], "hasNext": False}}]
+        with patch("toss_api._request", side_effect=pages) as request:
+            row, = toss_api.fetch_purchase_costs("test", toss_api.Account(1, "Test"), [item])
+        self.assertEqual(request.call_args.kwargs["params"]["cursor"], "next")
+        self.assertEqual(row.purchase_krw, Decimal("300000"))
+        stamp = datetime.now(timezone.utc)
+        fx = toss_api.ExchangeRate(Decimal("1300"), stamp)
+        won = toss_portfolio._row(row, True, fx)
+        dollars = toss_portfolio._row(row, False, fx)
+        self.assertEqual(won["평가손익"], "-14,000원")
+        self.assertEqual(won["수익률"], "-4.67%")
+        self.assertEqual(dollars["수익률"], won["수익률"])
+        self.assertTrue(dollars["평가손익"].startswith("-"))
+        totals = balance([row], fx, toss_api.BuyingPower(Decimal("0"), Decimal("0")))
+        self.assertEqual((totals.cost, totals.gain), (Decimal("300000"), Decimal("-14000")))
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("toss_portfolio.DB_PATH", Path(directory) / "portfolio.sqlite3"):
+                toss_portfolio.save_snapshot([row], stamp, fx, buying_power=toss_api.BuyingPower())
+                self.assertEqual(toss_portfolio.load_snapshot()[0], [row])
+
+    def test_incomplete_cost_never_falls_back_to_positive_dollar_return(self):
+        item = toss_api.TossHolding("Example", "EX", "USD", Decimal("2"), Decimal("100"),
+                                    Decimal("110"), Decimal("220"), Decimal("20"), Decimal("0.1"),
+                                    purchase_amount=Decimal("200"))
+        transaction = {"symbol": "EX", "currency": "USD", "assetClass": "STOCK",
+                       "transactionType": "BUY", "settled": True, "isCancellation": False,
+                       "quantity": "2", "amount": "200", "exchangeRate": "1500"}
+        for changes in ({"exchangeRate": None}, {"settled": False}, {"quantity": "1"},
+                        {"amount": "190"}, {"transactionType": "SELL"}, {"isCancellation": True}):
+            with self.subTest(changes=changes):
+                payload = {"result": {"transactions": [{**transaction, **changes}], "hasNext": False}}
+                with patch("toss_api._request", return_value=payload):
+                    row, = toss_api.fetch_purchase_costs("test", toss_api.Account(1, "Test"), [item])
+                self.assertIsNone(row.purchase_krw)
+                fx = toss_api.ExchangeRate(Decimal("1300"), datetime.now(timezone.utc))
+                self.assertEqual(toss_portfolio._row(row, True, fx)["수익률"], "원가 확인 필요")
+                totals = balance([row], fx, toss_api.BuyingPower(Decimal("0"), Decimal("0")))
+                self.assertIsNone(totals.gain)
+                self.assertEqual(totals.total, Decimal("286000"))
+
     def test_quote_refresh_revalues_positions_and_preserves_original_api_values(self):
         items = []
         for symbol, gain, rate in (("LOSS", "-20", "-0.1667"), ("GAIN", "5", "0.0526")):
@@ -25,6 +74,13 @@ class PortfolioProfitLossTests(unittest.TestCase):
         def response(method, path, **kwargs):
             if path == "/api/v1/holdings":
                 return {"result": {"items": items}}
+            if path == "/api/v1/transactions":
+                return {"result": {"hasNext": False, "transactions": [
+                    {"symbol": item["symbol"], "assetClass": "STOCK", "currency": "USD",
+                     "transactionType": "BUY", "isCancellation": False, "settled": True,
+                     "quantity": "1", "amount": item["marketValue"]["purchaseAmount"],
+                     "exchangeRate": "1300"} for item in items
+                ]}}
             self.assertEqual(path, "/api/v1/prices")
             return {"result": [
                 {"symbol": item["symbol"], "currency": "USD", "lastPrice": "150",
@@ -35,6 +91,7 @@ class PortfolioProfitLossTests(unittest.TestCase):
         with patch("toss_api._request", side_effect=response):
             original = toss_api.fetch_holdings("test", toss_api.Account(1, "Test"))
             refreshed = toss_api.refresh_holding_prices("test", original)
+            refreshed = toss_api.fetch_purchase_costs("test", toss_api.Account(1, "Test"), refreshed)
 
         for before, after in zip(original, refreshed):
             self.assertEqual(after.last_price, Decimal("150"))
