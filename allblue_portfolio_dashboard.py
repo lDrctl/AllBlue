@@ -179,8 +179,8 @@ def _allocation(totals: Balance) -> None:
 
 
 def _meta(fetched_at, fx) -> None:
-    stamp = fetched_at.astimezone(KST).strftime("%m/%d %H:%M")
-    labels = [f'잔고 기준 <strong>{stamp} KST</strong>']
+    stamp = fetched_at.astimezone(KST).strftime("%m/%d %H:%M:%S")
+    labels = [f'잔고 조회 시각 <strong>{stamp} KST</strong>']
     if fx is not None:
         labels.append(f'USD/KRW <strong>{fx.won_per_dollar:,.2f}</strong>')
     st.html('<div class="ab-dashboard"><div class="ab-meta">' + "".join(f"<span>{label}</span>" for label in labels) + '</div></div>')
@@ -263,6 +263,7 @@ def render_home(load_snapshot, render_snapshot, refresh):
             st.info("잔고 새로고침을 누르면 이곳에 포트폴리오가 표시돼요.")
         return
     if account is None:
-        hint = "토스증권 조회에서 계좌를 선택해 조회해 주세요." if connection else "토스증권에 연결하면 잔고를 새로고칠 수 있어요."
+        hint = ("토스증권 조회에서 계좌를 선택해 조회해 주세요." if connection else
+                "저장된 잔고를 보고 있어요. 토스증권에 연결하면 새 잔고를 조회할 수 있어요.")
         st.caption(hint)
     render_snapshot(*saved, currency_key="toss_saved_currency")

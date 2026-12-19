@@ -17,6 +17,7 @@ from toss_login import connection_controls, reset_toss_session
 
 DB_PATH = Path(__file__).parent / ".allblue" / "portfolio.sqlite3"
 HOLDING_NUMBERS = ("quantity", "average_price", "last_price", "value", "gain", "return_rate")
+REFRESHED = "toss_holdings_refreshed"
 
 
 def _database():
@@ -133,10 +134,13 @@ def refresh_toss_holdings(token, account):
     except (OSError, sqlite3.Error):
         st.error("보유 종목은 조회했지만 포트폴리오에 저장하지 못했어요.")
     else:
+        st.session_state[REFRESHED] = True
         st.rerun()
 
 
 def display_saved_portfolio():
+    if st.session_state.pop(REFRESHED, False):
+        st.toast("보유 종목을 새로 조회했어요.")
     render_home(load_snapshot, display_portfolio, refresh_toss_holdings)
 
 
