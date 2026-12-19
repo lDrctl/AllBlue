@@ -39,6 +39,8 @@ class TossHolding:
     quoted_at: datetime | None = None
     balance_price: Decimal | None = None
     retained_quote: bool = False
+    api_gain: Decimal | None = None
+    api_return_rate: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -138,6 +140,8 @@ def fetch_holdings(token, account):
                 value=amount(value["amount"]),
                 gain=amount(profit["amount"]),
                 return_rate=amount(profit["rate"]),
+                api_gain=amount(profit["amount"]),
+                api_return_rate=amount(profit["rate"]),
                 purchase_amount=amount(purchase) if purchase is not None else None,
             ))
         return holdings

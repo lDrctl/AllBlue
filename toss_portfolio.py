@@ -1,6 +1,7 @@
 """Persist and show Toss holdings using the AllBlue dashboard."""
 
 import json
+from hashlib import sha256
 import sqlite3
 from contextlib import closing
 from dataclasses import asdict
@@ -62,6 +63,8 @@ def load_snapshot():
             purchase = record.get("purchase_amount")
             quote_time = record.get("quoted_at")
             balance_price = record.get("balance_price")
+            api_gain = record.get("api_gain")
+            api_return_rate = record.get("api_return_rate")
             holdings.append(TossHolding(
                 **{name: record[name] for name in ("name", "symbol", "currency")},
                 **{name: Decimal(record[name]) for name in HOLDING_NUMBERS},
@@ -69,6 +72,8 @@ def load_snapshot():
                 quoted_at=datetime.fromisoformat(quote_time) if quote_time else None,
                 balance_price=Decimal(balance_price) if balance_price is not None else None,
                 retained_quote=record.get("retained_quote", False),
+                api_gain=Decimal(api_gain) if api_gain is not None else None,
+                api_return_rate=Decimal(api_return_rate) if api_return_rate is not None else None,
             ))
         rate = data.get("fx")
         fx = ExchangeRate(Decimal(rate["rate"]), datetime.fromisoformat(rate["time"])) if rate else None
@@ -131,6 +136,8 @@ def display_portfolio(holdings, fetched_at, fx, buying_power, *, currency_key):
     if not holdings:
         return
     with st.expander("시세 비교"):
+        api_path = Path(__file__).with_name("toss_api.py")
+        st.caption(f"실행 위치 {api_path.parent.resolve()} · 코드 확인값 {sha256(api_path.read_bytes()).hexdigest()[:12]}")
         st.caption("토스증권과 비교할 때 현재가의 통화를 맞춰 주세요. 달러 종목의 원화 평가금액에는 위 매매기준율이 적용돼요.")
         comparisons = []
         for item in holdings:
@@ -144,6 +151,11 @@ def display_portfolio(holdings, fetched_at, fx, buying_power, *, currency_key):
                 "티커": item.symbol,
                 "잔고 API 현재가": _money(item.balance_price, item.currency) if item.balance_price is not None else "—",
                 "적용 현재가": _money(item.last_price, item.currency),
+                "거래 통화": item.currency,
+                "API 원본 손익": str(item.api_gain) if item.api_gain is not None else "잔고 재조회 필요",
+                "API 원본 수익률 (비율)": str(item.api_return_rate) if item.api_return_rate is not None else "잔고 재조회 필요",
+                "표시 손익 (거래 통화)": _money(item.gain, item.currency, signed=True),
+                "표시 수익률": f"{item.return_rate:+.2%}",
                 "시세 시각 (KST)": item.quoted_at.astimezone(KST).strftime("%m/%d %H:%M:%S") if item.quoted_at else "—",
                 "출처": source,
             })
