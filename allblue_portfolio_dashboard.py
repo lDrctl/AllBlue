@@ -71,7 +71,6 @@ class Balance:
     cost: Decimal | None
     groups: dict[str, Decimal]
     values: list[Decimal | None]
-    native_profit: bool = False
 
     @property
     def total(self) -> Decimal | None:
@@ -82,16 +81,6 @@ class Balance:
     @property
     def allocation_base(self) -> Decimal | None:
         return self.total if self.total is not None else self.shares
-
-
-def won_profit(item, fx):
-    if item.currency == "KRW":
-        return item.value - item.gain, item.gain, item.return_rate
-    if item.currency != "USD" or fx is None or item.purchase_krw is None:
-        return None, None, None
-    gain = item.value * fx.won_per_dollar - item.purchase_krw
-    rate = gain / item.purchase_krw if item.purchase_krw > ZERO else ZERO
-    return item.purchase_krw, gain, rate
 
 
 def balance(holdings, fx, buying_power) -> Balance:
@@ -108,20 +97,13 @@ def balance(holdings, fx, buying_power) -> Balance:
     if any(value is None for value in values):
         return Balance(None, cash, None, None, {}, values)
     shares = sum(values, ZERO)
-    costs = [won_profit(item, fx)[0] for item in holdings]
-    native_profit = any(value is None for value in costs)
-    if native_profit:
-        gain = sum((item.gain * rates[item.currency] for item in holdings), ZERO)
-        cost = shares - gain
-    else:
-        cost = sum(costs, ZERO)
-        gain = shares - cost
+    gain = sum((item.gain * rates[item.currency] for item in holdings), ZERO)
     groups = dict.fromkeys(("KRW", "USD"), ZERO)
     for item, value in zip(holdings, values):
         groups[item.currency] += value
     if cash is not None:
         groups["CASH"] = cash
-    return Balance(shares, cash, gain, cost, groups, values, native_profit)
+    return Balance(shares, cash, gain, shares - gain, groups, values)
 
 
 def _money(value: Decimal | None, currency="KRW", *, signed=False) -> str:
@@ -157,7 +139,7 @@ def _metrics(totals: Balance, buying_power) -> None:
     else:
         main = _card("총자산 · 원화 환산", "환산 대기", "원화 환산에 필요한 환율을 조회해 주세요.")
 
-    gain_value = _money(gain, signed=True) if gain is not None else "원가 확인 필요"
+    gain_value = _money(gain, signed=True) if gain is not None else "환산 대기"
     gain_note = " · ".join(part for part in (rate, f"매입 {_money(totals.cost)}" if totals.cost is not None else None) if part)
     cash_detail = f"원화 {_money(buying_power.krw)} · 달러 {_money(buying_power.usd, 'USD')}"
     cash_value = _money(totals.cash) if totals.cash is not None else (
@@ -165,8 +147,7 @@ def _metrics(totals: Balance, buying_power) -> None:
     )
     st.html(
         '<div class="ab-dashboard"><dl class="ab-metrics">' + main
-        + _card("평가손익 · 거래 통화 손익 환산" if totals.native_profit else "평가손익 · 원화 기준",
-                gain_value, gain_note or "원화 매입원가가 확인된 뒤 합산해요.", accent)
+        + _card("평가손익", gain_value, gain_note or "원화 환산 기준", accent)
         + _card("주문 가능 현금", cash_value, cash_detail)
         + '</dl></div>'
     )
@@ -198,11 +179,10 @@ def _allocation(totals: Balance) -> None:
 
 
 def _meta(fetched_at, fx) -> None:
-    stamp = fetched_at.astimezone(KST).strftime("%m/%d %H:%M:%S")
-    labels = [f'잔고 조회 시각 <strong>{stamp} KST</strong>']
+    stamp = fetched_at.astimezone(KST).strftime("%m/%d %H:%M")
+    labels = [f'잔고 기준 <strong>{stamp} KST</strong>']
     if fx is not None:
-        fx_stamp = fx.timestamp.astimezone(KST).strftime("%m/%d %H:%M:%S")
-        labels.append(f'USD/KRW 매매기준율 <strong>{fx.won_per_dollar:,.2f}</strong> · {fx_stamp} KST')
+        labels.append(f'USD/KRW <strong>{fx.won_per_dollar:,.2f}</strong>')
     st.html('<div class="ab-dashboard"><div class="ab-meta">' + "".join(f"<span>{label}</span>" for label in labels) + '</div></div>')
 
 
@@ -224,21 +204,11 @@ def render_portfolio(holdings, fetched_at, fx, buying_power, *, currency_key, cu
         if not holdings:
             st.info("이 계좌에 보유 종목이 없어요.")
             return
-        st.caption("시세 시각은 한국 시간이에요.")
-        st.caption("손익 기준을 종목별로 표시해요. 원화 원가가 확인되면 원화 기준, 미확인 종목은 거래 통화 기준으로 계산해요. 수수료·세금 공제 전이에요.")
-        if any(item.currency == "USD" and item.purchase_krw is None for item in holdings):
-            st.caption("원화 원가 미확인 종목은 거래 통화 손익을 표시해요. 상단 합계도 거래 통화 손익을 환산한 값이며, 토스 앱의 원화 손익과 차이가 날 수 있어요. ‘시세 비교’에서 조회 실패 사유를 확인할 수 있어요.")
-        fallback = sum(item.quoted_at is None for item in holdings)
-        if fallback:
-            st.caption(f"현재가 API에서 시세 시각을 확인하지 못한 {fallback}종목은 잔고값을 표시해요.")
-        retained = sum(item.retained_quote for item in holdings)
-        if retained:
-            st.caption(f"{retained}종목은 이번 시세 응답이 더 오래돼 앞서 확인한 시세를 유지했어요.")
         if show_krw and any(item.currency == "USD" for item in holdings):
             if totals.shares is None:
                 st.caption("환율을 조회하면 달러 종목의 금액도 원화로 표시돼요.")
             else:
-                st.caption("달러 금액은 조회 매매기준율로 환산해요. 수익률의 계산 기준은 ‘손익 기준’ 열에서 확인할 수 있어요.")
+                st.caption("달러 종목의 금액은 조회 환율로 환산해요. 수익률은 거래 통화 기준이에요.")
 
         rows = []
         base = totals.allocation_base
@@ -293,7 +263,6 @@ def render_home(load_snapshot, render_snapshot, refresh):
             st.info("잔고 새로고침을 누르면 이곳에 포트폴리오가 표시돼요.")
         return
     if account is None:
-        hint = ("토스증권 조회에서 계좌를 선택해 조회해 주세요." if connection else
-                "저장된 잔고를 보고 있어요. 토스증권에 연결하면 새 잔고를 조회할 수 있어요.")
+        hint = "토스증권 조회에서 계좌를 선택해 조회해 주세요." if connection else "토스증권에 연결하면 잔고를 새로고칠 수 있어요."
         st.caption(hint)
     render_snapshot(*saved, currency_key="toss_saved_currency")

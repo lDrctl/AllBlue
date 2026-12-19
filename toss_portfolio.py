@@ -1,7 +1,6 @@
 """Persist and show Toss holdings using the AllBlue dashboard."""
 
 import json
-from hashlib import sha256
 import sqlite3
 from contextlib import closing
 from dataclasses import asdict
@@ -11,17 +10,13 @@ from pathlib import Path
 
 import streamlit as st
 
-from allblue_portfolio_dashboard import KST, render_home, render_portfolio, won_profit
-from toss_api import (
-    BuyingPower, ExchangeRate, TossApiError, TossHolding, fetch_buying_power, fetch_exchange_rate, fetch_holdings,
-    refresh_holding_prices, fetch_purchase_costs,
-)
+from allblue_portfolio_dashboard import render_home, render_portfolio
+from toss_api import BuyingPower, ExchangeRate, TossApiError, TossHolding, fetch_buying_power, fetch_exchange_rate, fetch_holdings
 from toss_login import connection_controls, reset_toss_session
 
 
 DB_PATH = Path(__file__).parent / ".allblue" / "portfolio.sqlite3"
 HOLDING_NUMBERS = ("quantity", "average_price", "last_price", "value", "gain", "return_rate")
-REFRESHED = "toss_holdings_refreshed"
 
 
 def _database():
@@ -58,25 +53,11 @@ def load_snapshot():
     stamp, payload = saved
     data = json.loads(payload)
     try:
-        holdings = []
-        for record in data["holdings"]:
-            purchase = record.get("purchase_amount")
-            quote_time = record.get("quoted_at")
-            balance_price = record.get("balance_price")
-            api_gain = record.get("api_gain")
-            api_return_rate = record.get("api_return_rate")
-            holdings.append(TossHolding(
-                **{name: record[name] for name in ("name", "symbol", "currency")},
-                **{name: Decimal(record[name]) for name in HOLDING_NUMBERS},
-                purchase_amount=Decimal(purchase) if purchase is not None else None,
-                quoted_at=datetime.fromisoformat(quote_time) if quote_time else None,
-                balance_price=Decimal(balance_price) if balance_price is not None else None,
-                retained_quote=record.get("retained_quote", False),
-                api_gain=Decimal(api_gain) if api_gain is not None else None,
-                api_return_rate=Decimal(api_return_rate) if api_return_rate is not None else None,
-                purchase_krw=Decimal(record["purchase_krw"]) if record.get("purchase_krw") is not None else None,
-                cost_status=record.get("cost_status", "원화 매입원가 미조회 · 잔고 재조회 필요"),
-            ))
+        holdings = [
+            TossHolding(**{name: record[name] for name in ("name", "symbol", "currency")},
+                        **{name: Decimal(record[name]) for name in HOLDING_NUMBERS})
+            for record in data["holdings"]
+        ]
         rate = data.get("fx")
         fx = ExchangeRate(Decimal(rate["rate"]), datetime.fromisoformat(rate["time"])) if rate else None
         cash = data.get("buying_power") or {}
@@ -112,24 +93,14 @@ def _row(item, show_krw, fx):
     convert = bool(show_krw and item.currency == "USD" and fx is not None)
     rate = fx.won_per_dollar if convert else Decimal(1)
     currency = "KRW" if convert else item.currency
-    _, gain, return_rate = won_profit(item, fx)
-    basis = "원화"
-    if gain is None:
-        gain = item.gain * rate
-        return_rate = item.return_rate
-        basis = f"{item.currency} · 원화 원가 미확인"
-    elif currency == "USD":
-        gain /= fx.won_per_dollar
     return {
         "종목": item.name, "티커": item.symbol, "통화": currency,
         "수량": f"{item.quantity.normalize():,f}",
         "평균 매입가": _money(item.average_price * rate, currency),
         "현재가": _money(item.last_price * rate, currency),
         "평가금액": _money(item.value * rate, currency),
-        "평가손익": _money(gain, currency, signed=True) if gain is not None else "원가 확인 필요",
-        "수익률": f"{return_rate:+.2%}" if return_rate is not None else "원가 확인 필요",
-        "손익 기준": basis,
-        "시세 시각": item.quoted_at.astimezone(KST).strftime("%m/%d %H:%M:%S") if item.quoted_at else "잔고값",
+        "평가손익": _money(item.gain * rate, currency, signed=True),
+        "수익률": f"{item.return_rate:+.2%}",
     }
 
 
@@ -144,56 +115,17 @@ def _color(value):
 def display_portfolio(holdings, fetched_at, fx, buying_power, *, currency_key):
     render_portfolio(holdings, fetched_at, fx, buying_power, currency_key=currency_key,
                      currency_toggle=_display_currency, row_for_holding=_row, profit_color=_color)
-    if not holdings:
-        return
-    with st.expander("시세 비교"):
-        api_path = Path(__file__).with_name("toss_api.py")
-        st.caption(f"실행 위치 {api_path.parent.resolve()} · 코드 확인값 {sha256(api_path.read_bytes()).hexdigest()[:12]}")
-        st.caption("토스증권과 비교할 때 현재가의 통화를 맞춰 주세요. 달러 종목의 원화 평가금액에는 위 매매기준율이 적용돼요.")
-        comparisons = []
-        for item in holdings:
-            if item.retained_quote:
-                source = "이전 시세 유지 · 이번 응답이 더 오래됨"
-            elif item.quoted_at:
-                source = "현재가 API"
-            else:
-                source = "잔고 API · 시세 시각 미확인"
-            comparisons.append({
-                "티커": item.symbol,
-                "잔고 API 현재가": _money(item.balance_price, item.currency) if item.balance_price is not None else "—",
-                "적용 현재가": _money(item.last_price, item.currency),
-                "거래 통화": item.currency,
-                "API 원본 손익": str(item.api_gain) if item.api_gain is not None else "잔고 재조회 필요",
-                "API 원본 수익률 (비율)": str(item.api_return_rate) if item.api_return_rate is not None else "잔고 재조회 필요",
-                "거래 통화 계산 손익": _money(item.gain, item.currency, signed=True),
-                "거래 통화 계산 수익률": f"{item.return_rate:+.2%}",
-                "화면 손익": _row(item, True, fx)["평가손익"],
-                "화면 수익률": _row(item, True, fx)["수익률"],
-                "화면 손익 기준": _row(item, True, fx)["손익 기준"],
-                "원화 매입원가": _money(item.value - item.gain, "KRW") if item.currency == "KRW" else (
-                    _money(item.purchase_krw, "KRW") if item.purchase_krw is not None else "미확인"),
-                "원가 확인 상태": "잔고 API · 원화" if item.currency == "KRW" else item.cost_status,
-                "시세 시각 (KST)": item.quoted_at.astimezone(KST).strftime("%m/%d %H:%M:%S") if item.quoted_at else "—",
-                "출처": source,
-            })
-        st.dataframe(comparisons, hide_index=True, width="stretch")
 
 
 def refresh_toss_holdings(token, account):
     try:
-        with st.spinner("보유 종목과 현재가를 조회하고 있어요."):
+        with st.spinner("보유 종목을 불러오는 중이에요."):
             rows = fetch_holdings(token, account)
             stamp = datetime.now(timezone.utc)
-            try:
-                previous = load_snapshot()
-            except (OSError, sqlite3.Error, ValueError):
-                previous = None
-            rows = refresh_holding_prices(token, rows, previous[0] if previous else ())
             fx = fetch_exchange_rate(token)
-            rows = fetch_purchase_costs(token, account, rows)
             cash = fetch_buying_power(token, account)
     except TossApiError as error:
-        st.error(f"보유 종목을 새로 조회하지 못했어요. {error}")
+        st.error(str(error))
         return
     st.session_state["toss_snapshot"] = account, rows, stamp, fx, cash
     try:
@@ -201,17 +133,10 @@ def refresh_toss_holdings(token, account):
     except (OSError, sqlite3.Error):
         st.error("보유 종목은 조회했지만 포트폴리오에 저장하지 못했어요.")
     else:
-        quoted = sum(item.quoted_at is not None and not item.retained_quote for item in rows)
-        st.session_state[REFRESHED] = (
-            f"잔고를 조회했어요. 현재가 API 응답 {quoted}/{len(rows)}종목 적용."
-            if rows else "잔고를 조회했어요. 보유 종목이 없어요."
-        )
         st.rerun()
 
 
 def display_saved_portfolio():
-    if notice := st.session_state.pop(REFRESHED, None):
-        st.toast(notice)
     render_home(load_snapshot, display_portfolio, refresh_toss_holdings)
 
 
