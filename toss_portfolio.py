@@ -113,7 +113,12 @@ def _row(item, show_krw, fx):
     rate = fx.won_per_dollar if convert else Decimal(1)
     currency = "KRW" if convert else item.currency
     _, gain, return_rate = won_profit(item, fx)
-    if gain is not None and currency == "USD":
+    basis = "원화"
+    if gain is None:
+        gain = item.gain * rate
+        return_rate = item.return_rate
+        basis = f"{item.currency} · 원화 원가 미확인"
+    elif currency == "USD":
         gain /= fx.won_per_dollar
     return {
         "종목": item.name, "티커": item.symbol, "통화": currency,
@@ -123,6 +128,7 @@ def _row(item, show_krw, fx):
         "평가금액": _money(item.value * rate, currency),
         "평가손익": _money(gain, currency, signed=True) if gain is not None else "원가 확인 필요",
         "수익률": f"{return_rate:+.2%}" if return_rate is not None else "원가 확인 필요",
+        "손익 기준": basis,
         "시세 시각": item.quoted_at.astimezone(KST).strftime("%m/%d %H:%M:%S") if item.quoted_at else "잔고값",
     }
 
@@ -161,10 +167,12 @@ def display_portfolio(holdings, fetched_at, fx, buying_power, *, currency_key):
                 "API 원본 수익률 (비율)": str(item.api_return_rate) if item.api_return_rate is not None else "잔고 재조회 필요",
                 "거래 통화 계산 손익": _money(item.gain, item.currency, signed=True),
                 "거래 통화 계산 수익률": f"{item.return_rate:+.2%}",
-                "화면 손익 (원화)": _row(item, True, fx)["평가손익"],
-                "화면 수익률 (원화 기준)": _row(item, True, fx)["수익률"],
-                "원화 매입원가": _money(item.purchase_krw, "KRW") if item.purchase_krw is not None else "미확인",
-                "원가 확인 상태": item.cost_status,
+                "화면 손익": _row(item, True, fx)["평가손익"],
+                "화면 수익률": _row(item, True, fx)["수익률"],
+                "화면 손익 기준": _row(item, True, fx)["손익 기준"],
+                "원화 매입원가": _money(item.value - item.gain, "KRW") if item.currency == "KRW" else (
+                    _money(item.purchase_krw, "KRW") if item.purchase_krw is not None else "미확인"),
+                "원가 확인 상태": "잔고 API · 원화" if item.currency == "KRW" else item.cost_status,
                 "시세 시각 (KST)": item.quoted_at.astimezone(KST).strftime("%m/%d %H:%M:%S") if item.quoted_at else "—",
                 "출처": source,
             })

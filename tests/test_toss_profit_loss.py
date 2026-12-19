@@ -41,7 +41,7 @@ class PortfolioProfitLossTests(unittest.TestCase):
                 toss_portfolio.save_snapshot([row], stamp, fx, buying_power=toss_api.BuyingPower())
                 self.assertEqual(toss_portfolio.load_snapshot()[0], [row])
 
-    def test_incomplete_cost_never_falls_back_to_positive_dollar_return(self):
+    def test_incomplete_cost_uses_explicitly_labeled_trading_currency_profit(self):
         item = toss_api.TossHolding("Example", "EX", "USD", Decimal("2"), Decimal("100"),
                                     Decimal("110"), Decimal("220"), Decimal("20"), Decimal("0.1"),
                                     purchase_amount=Decimal("200"))
@@ -56,10 +56,24 @@ class PortfolioProfitLossTests(unittest.TestCase):
                     row, = toss_api.fetch_purchase_costs("test", toss_api.Account(1, "Test"), [item])
                 self.assertIsNone(row.purchase_krw)
                 fx = toss_api.ExchangeRate(Decimal("1300"), datetime.now(timezone.utc))
-                self.assertEqual(toss_portfolio._row(row, True, fx)["수익률"], "원가 확인 필요")
+                shown = toss_portfolio._row(row, True, fx)
+                self.assertEqual(shown["수익률"], "+10.00%")
+                self.assertEqual(shown["평가손익"], "+26,000원")
+                self.assertEqual(shown["손익 기준"], "USD · 원화 원가 미확인")
                 totals = balance([row], fx, toss_api.BuyingPower(Decimal("0"), Decimal("0")))
-                self.assertIsNone(totals.gain)
+                self.assertEqual(totals.gain, Decimal("26000"))
+                self.assertTrue(totals.native_profit)
                 self.assertEqual(totals.total, Decimal("286000"))
+
+    def test_transaction_permission_error_keeps_safe_failure_reason_and_holdings(self):
+        item = toss_api.TossHolding("Example", "EX", "USD", Decimal("2"), Decimal("100"),
+                                    Decimal("110"), Decimal("220"), Decimal("20"), Decimal("0.1"))
+        with patch("toss_api._request", side_effect=toss_api.TossApiError("API 권한을 확인해 주세요.", 403)):
+            row, = toss_api.fetch_purchase_costs("test", toss_api.Account(1, "Test"), [item])
+        self.assertIn("HTTP 403", row.cost_status)
+        self.assertIn("API 권한", row.cost_status)
+        self.assertEqual(row.gain, Decimal("20"))
+        self.assertIsNone(row.purchase_krw)
 
     def test_quote_refresh_revalues_positions_and_preserves_original_api_values(self):
         items = []

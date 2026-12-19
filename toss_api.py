@@ -230,8 +230,13 @@ def fetch_purchase_costs(token, account, holdings):
                 raise ValueError
             seen_cursors.add(cursor)
             params = {**params, "cursor": cursor}
-    except (TossApiError, KeyError, TypeError, ValueError):
-        return [replace(item, purchase_krw=None, cost_status="거래내역 조회 실패 · 원화 손익 확인 불가")
+    except TossApiError as error:
+        status = f" (HTTP {error.status})" if error.status else ""
+        reason = f"거래내역 조회 실패{status} · {error}"
+        return [replace(item, purchase_krw=None, cost_status=reason)
+                if item.currency == "USD" else item for item in holdings]
+    except (KeyError, TypeError, ValueError):
+        return [replace(item, purchase_krw=None, cost_status="거래내역 응답 형식 불일치 · 원화 원가 미확인")
                 if item.currency == "USD" else item for item in holdings]
 
     by_symbol = {}
