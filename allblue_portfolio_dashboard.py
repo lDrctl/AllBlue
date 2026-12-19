@@ -147,7 +147,7 @@ def _metrics(totals: Balance, buying_power) -> None:
     )
     st.html(
         '<div class="ab-dashboard"><dl class="ab-metrics">' + main
-        + _card("평가손익", gain_value, gain_note or "원화 환산 기준", accent)
+        + _card("평가손익 · 원화 환산", gain_value, gain_note or "거래 통화 손익 환산", accent)
         + _card("주문 가능 현금", cash_value, cash_detail)
         + '</dl></div>'
     )
@@ -182,7 +182,8 @@ def _meta(fetched_at, fx) -> None:
     stamp = fetched_at.astimezone(KST).strftime("%m/%d %H:%M:%S")
     labels = [f'잔고 조회 시각 <strong>{stamp} KST</strong>']
     if fx is not None:
-        labels.append(f'USD/KRW <strong>{fx.won_per_dollar:,.2f}</strong>')
+        fx_stamp = fx.timestamp.astimezone(KST).strftime("%m/%d %H:%M:%S")
+        labels.append(f'USD/KRW 매매기준율 <strong>{fx.won_per_dollar:,.2f}</strong> · {fx_stamp} KST')
     st.html('<div class="ab-dashboard"><div class="ab-meta">' + "".join(f"<span>{label}</span>" for label in labels) + '</div></div>')
 
 
@@ -204,12 +205,18 @@ def render_portfolio(holdings, fetched_at, fx, buying_power, *, currency_key, cu
         if not holdings:
             st.info("이 계좌에 보유 종목이 없어요.")
             return
-        st.caption("시세 시각은 한국 시간이에요. ‘잔고값’은 시세 시각을 확인할 수 없어 잔고 API의 가격을 표시한 종목이에요.")
+        st.caption("시세 시각은 한국 시간이에요.")
+        fallback = sum(item.quoted_at is None for item in holdings)
+        if fallback:
+            st.caption(f"현재가 API에서 시세 시각을 확인하지 못한 {fallback}종목은 잔고값을 표시해요.")
+        retained = sum(item.retained_quote for item in holdings)
+        if retained:
+            st.caption(f"{retained}종목은 이번 시세 응답이 더 오래돼 앞서 확인한 시세를 유지했어요.")
         if show_krw and any(item.currency == "USD" for item in holdings):
             if totals.shares is None:
                 st.caption("환율을 조회하면 달러 종목의 금액도 원화로 표시돼요.")
             else:
-                st.caption("달러 종목의 금액은 조회 환율로 환산해요. 수익률은 거래 통화 기준이에요.")
+                st.caption("달러 종목의 금액은 매매기준율로 환산해요. 수익률은 거래 통화 기준이에요.")
 
         rows = []
         base = totals.allocation_base

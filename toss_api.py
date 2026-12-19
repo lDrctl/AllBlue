@@ -1,5 +1,6 @@
 """Read-only Toss Securities Open API client."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -36,6 +37,8 @@ class TossHolding:
     return_rate: Decimal
     purchase_amount: Decimal | None = None
     quoted_at: datetime | None = None
+    balance_price: Decimal | None = None
+    retained_quote: bool = False
 
 
 @dataclass(frozen=True)
@@ -167,20 +170,29 @@ def _price_batch(token, symbols):
     return quotes
 
 
-def refresh_holding_prices(token: str, holdings: list[TossHolding]) -> list[TossHolding]:
+def refresh_holding_prices(
+    token: str, holdings: list[TossHolding], previous: Sequence[TossHolding] = (),
+) -> list[TossHolding]:
     """Reprice the freshly fetched positions with the dated market quote when available."""
     symbols = list(dict.fromkeys(item.symbol for item in holdings))
     quotes = {}
     for start in range(0, len(symbols), 200):
         quotes.update(_price_batch(token, symbols[start:start + 200]))
 
+    previous_quotes = {(item.symbol, item.currency): item for item in previous if item.quoted_at is not None}
     refreshed = []
     for item in holdings:
-        quote = quotes.get((item.symbol, item.currency))
+        key = item.symbol, item.currency
+        item = replace(item, balance_price=item.last_price)
+        quote = quotes.get(key)
         if quote is None:
             refreshed.append(item)
             continue
         price, stamp = quote
+        earlier = previous_quotes.get(key)
+        if earlier is not None and stamp < earlier.quoted_at:
+            price, stamp = earlier.last_price, earlier.quoted_at
+            item = replace(item, retained_quote=True)
         if price == item.last_price:
             refreshed.append(replace(item, quoted_at=stamp))
             continue
@@ -198,8 +210,9 @@ def fetch_exchange_rate(token):
         row = _request("GET", "/api/v1/exchange-rate", token=token,
                        params={"baseCurrency": "USD", "quoteCurrency": "KRW"})["result"]
         rate = amount(row["midRate"])
-        if row["baseCurrency"] == "USD" and row["quoteCurrency"] == "KRW" and rate > 0:
-            return ExchangeRate(rate, datetime.fromisoformat(row["validFrom"]))
+        stamp = datetime.fromisoformat(row["validFrom"])
+        if row["baseCurrency"] == "USD" and row["quoteCurrency"] == "KRW" and rate > 0 and stamp.utcoffset() is not None:
+            return ExchangeRate(rate, stamp)
     except (TossApiError, TypeError, ValueError, KeyError, InvalidOperation):
         pass
     return None

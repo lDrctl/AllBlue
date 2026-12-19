@@ -61,11 +61,14 @@ def load_snapshot():
         for record in data["holdings"]:
             purchase = record.get("purchase_amount")
             quote_time = record.get("quoted_at")
+            balance_price = record.get("balance_price")
             holdings.append(TossHolding(
                 **{name: record[name] for name in ("name", "symbol", "currency")},
                 **{name: Decimal(record[name]) for name in HOLDING_NUMBERS},
                 purchase_amount=Decimal(purchase) if purchase is not None else None,
                 quoted_at=datetime.fromisoformat(quote_time) if quote_time else None,
+                balance_price=Decimal(balance_price) if balance_price is not None else None,
+                retained_quote=record.get("retained_quote", False),
             ))
         rate = data.get("fx")
         fx = ExchangeRate(Decimal(rate["rate"]), datetime.fromisoformat(rate["time"])) if rate else None
@@ -125,6 +128,26 @@ def _color(value):
 def display_portfolio(holdings, fetched_at, fx, buying_power, *, currency_key):
     render_portfolio(holdings, fetched_at, fx, buying_power, currency_key=currency_key,
                      currency_toggle=_display_currency, row_for_holding=_row, profit_color=_color)
+    if not holdings:
+        return
+    with st.expander("시세 비교"):
+        st.caption("토스증권과 비교할 때 현재가의 통화를 맞춰 주세요. 달러 종목의 원화 평가금액에는 위 매매기준율이 적용돼요.")
+        comparisons = []
+        for item in holdings:
+            if item.retained_quote:
+                source = "이전 시세 유지 · 이번 응답이 더 오래됨"
+            elif item.quoted_at:
+                source = "현재가 API"
+            else:
+                source = "잔고 API · 시세 시각 미확인"
+            comparisons.append({
+                "티커": item.symbol,
+                "잔고 API 현재가": _money(item.balance_price, item.currency) if item.balance_price is not None else "—",
+                "적용 현재가": _money(item.last_price, item.currency),
+                "시세 시각 (KST)": item.quoted_at.astimezone(KST).strftime("%m/%d %H:%M:%S") if item.quoted_at else "—",
+                "출처": source,
+            })
+        st.dataframe(comparisons, hide_index=True, width="stretch")
 
 
 def refresh_toss_holdings(token, account):
@@ -132,7 +155,11 @@ def refresh_toss_holdings(token, account):
         with st.spinner("보유 종목과 현재가를 조회하고 있어요."):
             rows = fetch_holdings(token, account)
             stamp = datetime.now(timezone.utc)
-            rows = refresh_holding_prices(token, rows)
+            try:
+                previous = load_snapshot()
+            except (OSError, sqlite3.Error, ValueError):
+                previous = None
+            rows = refresh_holding_prices(token, rows, previous[0] if previous else ())
             fx = fetch_exchange_rate(token)
             cash = fetch_buying_power(token, account)
     except TossApiError as error:
@@ -144,13 +171,17 @@ def refresh_toss_holdings(token, account):
     except (OSError, sqlite3.Error):
         st.error("보유 종목은 조회했지만 포트폴리오에 저장하지 못했어요.")
     else:
-        st.session_state[REFRESHED] = True
+        quoted = sum(item.quoted_at is not None and not item.retained_quote for item in rows)
+        st.session_state[REFRESHED] = (
+            f"잔고를 조회했어요. 현재가 API 응답 {quoted}/{len(rows)}종목 적용."
+            if rows else "잔고를 조회했어요. 보유 종목이 없어요."
+        )
         st.rerun()
 
 
 def display_saved_portfolio():
-    if st.session_state.pop(REFRESHED, False):
-        st.toast("보유 종목 조회를 완료했어요.")
+    if notice := st.session_state.pop(REFRESHED, None):
+        st.toast(notice)
     render_home(load_snapshot, display_portfolio, refresh_toss_holdings)
 
 
