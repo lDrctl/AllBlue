@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -7,16 +8,17 @@ from unittest.mock import patch
 
 import toss_api
 import toss_portfolio
+from allblue_portfolio_dashboard import balance
 
 
 class PortfolioProfitLossTests(unittest.TestCase):
-    def test_quote_refresh_preserves_broker_profit_loss_and_valuation(self):
+    def test_quote_refresh_revalues_positions_and_preserves_original_api_values(self):
         items = []
         for symbol, gain, rate in (("LOSS", "-20", "-0.1667"), ("GAIN", "5", "0.0526")):
             items.append({
                 "name": symbol, "symbol": symbol, "currency": "USD", "quantity": "1",
                 "averagePurchasePrice": "100", "lastPrice": "100",
-                "marketValue": {"amount": "100", "purchaseAmount": "100"},
+                "marketValue": {"amount": "100", "purchaseAmount": "200" if symbol == "LOSS" else "100"},
                 "profitLoss": {"amount": gain, "rate": rate},
             })
 
@@ -36,13 +38,21 @@ class PortfolioProfitLossTests(unittest.TestCase):
 
         for before, after in zip(original, refreshed):
             self.assertEqual(after.last_price, Decimal("150"))
-            self.assertEqual((after.value, after.gain, after.return_rate),
-                             (before.value, before.gain, before.return_rate))
+            self.assertEqual(after.value, Decimal("150"))
+            self.assertEqual(after.api_gain, before.gain)
+            self.assertEqual(after.api_return_rate, before.return_rate)
+        self.assertEqual(refreshed[0].gain, Decimal("-50"))
+        self.assertEqual(refreshed[0].return_rate, Decimal("-0.25"))
+        self.assertEqual(refreshed[1].gain, Decimal("50"))
+        self.assertEqual(refreshed[1].return_rate, Decimal("0.5"))
         self.assertLess(refreshed[0].gain, 0)
         self.assertGreater(refreshed[1].gain, 0)
 
         stamp = datetime.now(timezone.utc)
         fx = toss_api.ExchangeRate(Decimal("1300"), stamp)
+        totals = balance(refreshed, fx, toss_api.BuyingPower(Decimal("0"), Decimal("0")))
+        self.assertEqual(totals.total, Decimal("390000"))
+        self.assertEqual(totals.gain, Decimal("0"))
         with tempfile.TemporaryDirectory() as directory:
             with patch("toss_portfolio.DB_PATH", Path(directory) / "portfolio.sqlite3"):
                 toss_portfolio.save_snapshot(refreshed, stamp, fx, buying_power=toss_api.BuyingPower())
@@ -50,10 +60,36 @@ class PortfolioProfitLossTests(unittest.TestCase):
         self.assertEqual(saved, refreshed)
         for show_krw in (False, True):
             rows = [toss_portfolio._row(item, show_krw, fx) for item in saved]
-            self.assertEqual(rows[0]["수익률"], "-16.67%")
-            self.assertEqual(rows[1]["수익률"], "+5.26%")
+            self.assertEqual(rows[0]["수익률"], "-25.00%")
+            self.assertEqual(rows[1]["수익률"], "+50.00%")
             self.assertTrue(rows[0]["평가손익"].startswith("-"))
             self.assertTrue(rows[1]["평가손익"].startswith("+"))
+
+    def test_missing_purchase_amount_uses_quantity_and_average_price(self):
+        item = toss_api.TossHolding("Example", "EX", "KRW", Decimal("2.5"), Decimal("100"),
+                                    Decimal("80"), Decimal("200"), Decimal("-40"), Decimal("-0.1"))
+        stamp = datetime.now(timezone.utc)
+        with patch("toss_api._price_batch", return_value={("EX", "KRW"): (Decimal("120"), stamp)}):
+            row, = toss_api.refresh_holding_prices("test", [item])
+        self.assertEqual((row.value, row.gain, row.return_rate),
+                         (Decimal("300"), Decimal("50"), Decimal("0.2")))
+
+    def test_unavailable_quote_preserves_holdings_values(self):
+        item = toss_api.TossHolding("Example", "EX", "KRW", Decimal("2"), Decimal("100"),
+                                    Decimal("80"), Decimal("160"), Decimal("-42"), Decimal("-0.21"))
+        with patch("toss_api._price_batch", return_value={}):
+            row, = toss_api.refresh_holding_prices("test", [item])
+        self.assertEqual(row, replace(item, balance_price=item.last_price))
+
+    def test_zero_purchase_amount_has_defined_return(self):
+        item = toss_api.TossHolding("Example", "EX", "USD", Decimal("1"), Decimal("100"),
+                                    Decimal("80"), Decimal("80"), Decimal("80"), Decimal("0"),
+                                    purchase_amount=Decimal("0"))
+        stamp = datetime.now(timezone.utc)
+        with patch("toss_api._price_batch", return_value={("EX", "USD"): (Decimal("120"), stamp)}):
+            row, = toss_api.refresh_holding_prices("test", [item])
+        self.assertEqual((row.value, row.gain, row.return_rate),
+                         (Decimal("120"), Decimal("120"), Decimal("0")))
 
 
 if __name__ == "__main__":
