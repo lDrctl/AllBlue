@@ -206,6 +206,7 @@ def render_portfolio(holdings, fetched_at, fx, buying_power, *, currency_key, cu
             st.info("이 계좌에 보유 종목이 없어요.")
             return
         st.caption("시세 시각은 한국 시간이에요.")
+        st.caption("평가금액·평가손익·수익률은 잔고 조회 시점의 토스증권 API 값을 사용해요.")
         fallback = sum(item.quoted_at is None for item in holdings)
         if fallback:
             st.caption(f"현재가 API에서 시세 시각을 확인하지 못한 {fallback}종목은 잔고값을 표시해요.")

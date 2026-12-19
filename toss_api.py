@@ -173,7 +173,7 @@ def _price_batch(token, symbols):
 def refresh_holding_prices(
     token: str, holdings: list[TossHolding], previous: Sequence[TossHolding] = (),
 ) -> list[TossHolding]:
-    """Reprice the freshly fetched positions with the dated market quote when available."""
+    """Update quotes while preserving the account API's valuation and profit/loss."""
     symbols = list(dict.fromkeys(item.symbol for item in holdings))
     quotes = {}
     for start in range(0, len(symbols), 200):
@@ -193,15 +193,7 @@ def refresh_holding_prices(
         if earlier is not None and stamp < earlier.quoted_at:
             price, stamp = earlier.last_price, earlier.quoted_at
             item = replace(item, retained_quote=True)
-        if price == item.last_price:
-            refreshed.append(replace(item, quoted_at=stamp))
-            continue
-
-        cost = item.purchase_amount if item.purchase_amount is not None else item.value - item.gain
-        value = item.quantity * price
-        gain = value - cost
-        rate = gain / cost if cost > 0 else item.return_rate
-        refreshed.append(replace(item, last_price=price, value=value, gain=gain, return_rate=rate, quoted_at=stamp))
+        refreshed.append(replace(item, last_price=price, quoted_at=stamp))
     return refreshed
 
 
