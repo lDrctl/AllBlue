@@ -11,7 +11,7 @@ if errorlevel 1 (
     if errorlevel 1 goto launch_error
     copy /y "requirements.txt" ".venv\allblue-requirements.txt" >nul
 )
-".venv\Scripts\python.exe" -m streamlit run app.py --server.address=127.0.0.1
+".venv\Scripts\python.exe" allblue_launcher.py
 if errorlevel 1 goto launch_error
 exit /b 0
 

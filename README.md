@@ -21,7 +21,7 @@ git clone https://github.com/lDrctl/AllBlue.git
 cd AllBlue
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m streamlit run app.py --server.address=127.0.0.1
+.\.venv\Scripts\python.exe allblue_launcher.py
 ```
 
 ## 화면 구성
@@ -31,19 +31,19 @@ py -3 -m venv .venv
 | **내 포트폴리오** | 최근 조회한 총자산, 평가손익, 주문 가능 현금, 원화·달러 종목과 현금의 비중을 확인합니다. 아래에서 시장 지수와 경제 일정, 수동 포트폴리오를 펼칠 수 있습니다. |
 | **토스증권 조회** | API를 연결하고 **보유 종목 조회**를 눌러 잔고를 가져옵니다. 조회 가능한 계좌가 여러 개면 계좌를 선택합니다. |
 | **종목 분석** | 토스증권에 연결한 뒤 `005930`이나 `AAPL` 같은 티커를 입력하면 일봉과 종가 기준 14일 RSI를 확인할 수 있습니다. |
-| **투자 원칙** | 매수·매도 기준을 메모하고, 로컬 AI에 투자 원칙이나 저장한 포트폴리오의 비중에 대해 질문합니다. |
+| **투자 원칙** | 매수·매도 기준을 메모하고, 필요한 경우 왼쪽 로컬 AI 패널에서 참고 자료로 사용합니다. |
 
 토스증권 연결창에는 개발자센터에서 발급받은 Client ID와 Client Secret을 입력합니다. **건너뛰기**를 선택하면 수동 포트폴리오, 해외 시장 지표, 경제 일정과 투자 원칙 메모를 먼저 사용할 수 있습니다. [토스증권 Open API](https://developers.tossinvest.com/)
 
-## Ollama로 로컬 AI 사용
+## 같은 화면에서 토스증권과 로컬 AI 사용
 
-Windows에서 Ollama를 설치하고 PowerShell에서 아래 명령으로 모델을 준비합니다. [Ollama 다운로드](https://ollama.com/download/windows)
+Windows에 Ollama를 한 번 설치합니다. 이후 `Start-AllBlue.cmd`를 더블클릭하면 Ollama를 백그라운드에서 시작하고 AllBlue 사이트를 엽니다. 이미 실행 중인 Ollama에도 연결합니다. [Ollama 다운로드](https://ollama.com/download/windows)
 
-```powershell
-ollama pull qwen3:4b
-```
+1. 사이트에서 토스증권 API를 연결합니다. 이전에 **이 Windows 계정에 저장**을 선택했다면 저장된 정보로 다시 연결을 시도합니다.
+2. 왼쪽 **로컬 AI** 패널에서 `qwen3:4b` 모델을 확인합니다. 모델이 준비되기 전에는 **모델 다운로드**가 표시됩니다.
+3. 같은 사이트에서 잔고를 조회하고, 왼쪽 패널에 질문을 입력하면 답변이 생성되는 대로 표시됩니다.
 
-Ollama가 실행 중일 때 AllBlue의 **투자 원칙 → 로컬 AI**에 질문을 입력합니다. **저장한 투자 원칙과 보유 비중 참고**를 체크하면 AllBlue가 계산한 비중과 저장한 메모를 답변에 활용합니다. 예를 들어 “최근 조회한 포트폴리오에서 내가 정한 비중 기준을 넘긴 종목이 있어?”라고 물을 수 있습니다.
+**저장한 투자 원칙과 보유 비중 참고**를 체크하면 AllBlue가 계산한 비중과 저장한 메모를 답변에 활용합니다. 예를 들어 “최근 조회한 포트폴리오에서 내가 정한 비중 기준을 넘긴 종목이 있어?”라고 물을 수 있습니다.
 
 질문과 선택한 참고 자료는 같은 PC의 Ollama(`127.0.0.1:11434`)에서 처리합니다. OpenAI API 키나 크레딧 없이 사용할 수 있습니다.
 
@@ -57,6 +57,7 @@ flowchart LR
     Balance --> UI["Streamlit 대시보드"]
     Public["FRED · BEA · BLS"] --> Market["시장 지표 · 경제 일정"]
     Market --> UI
+    UI <-->|질문 · 답변| Ollama["같은 PC의 Ollama"]
 ```
 
 ### 잔고와 수익률 기준

@@ -2,17 +2,16 @@
 
 import json
 import sqlite3
+from contextlib import closing
 
-import requests
 import streamlit as st
 
 from allblue_portfolio_dashboard import KST, balance
+from ollama_client import MODEL, OllamaError, chat_fragments, model_available, pull_progress
 from toss_login import local_access
 from toss_portfolio import load_snapshot
 
 
-MODEL = "qwen3:4b"
-CHAT_URL = "http://127.0.0.1:11434/api/chat"
 CHAT_KEY = "allblue_local_ai_chat"
 NOTE_LIMIT = 1200
 HOLDING_LIMIT = 20
@@ -23,42 +22,6 @@ SYSTEM_PROMPT = (
     "자료가 부족하면 어떤 항목이 필요한지 밝혀 주세요. "
     "제공된 자료를 실시간 시세로 표현하거나 없는 시세와 수익률을 만들어내지 마세요."
 )
-
-
-class OllamaError(Exception):
-    """An error that can be shown in the local AI panel."""
-
-
-def ask_ollama(messages):
-    payload = {
-        "model": MODEL,
-        "messages": messages,
-        "stream": False,
-        "think": False,
-        "options": {"num_ctx": 4096, "num_predict": 768},
-    }
-    try:
-        with requests.Session() as session:
-            session.trust_env = False
-            response = session.post(CHAT_URL, json=payload, timeout=(3, 150), allow_redirects=False)
-    except requests.ConnectionError:
-        raise OllamaError("Ollama에 연결할 수 없어요. Windows에서 Ollama를 실행해 주세요.") from None
-    except requests.Timeout:
-        raise OllamaError("Ollama 응답이 늦어지고 있어요. 잠시 뒤 다시 시도해 주세요.") from None
-    except requests.RequestException:
-        raise OllamaError("Ollama에 질문을 전달하지 못했어요.") from None
-
-    if response.status_code == 404:
-        raise OllamaError(f"모델을 찾지 못했어요. PowerShell에서 `ollama pull {MODEL}`을 실행해 주세요.")
-    if response.status_code != 200:
-        raise OllamaError(f"Ollama가 요청을 처리하지 못했어요. 오류 코드 {response.status_code}")
-    try:
-        answer = response.json()["message"]["content"]
-        if isinstance(answer, str) and answer.strip():
-            return answer.strip()
-    except (ValueError, KeyError, TypeError):
-        pass
-    raise OllamaError("Ollama에서 읽을 수 있는 답변을 받지 못했어요.")
 
 
 def portfolio_context():
@@ -95,12 +58,41 @@ def clear_chat():
     st.session_state.pop(CHAT_KEY, None)
 
 
+def model_ready():
+    try:
+        ready = model_available()
+    except OllamaError as error:
+        st.warning(str(error))
+        st.caption("Ollama를 설치한 뒤 Start-AllBlue.cmd로 열어 주세요. [Ollama 설치](https://ollama.com/download/windows)")
+        st.button("연결 다시 확인")
+        return False
+    if ready:
+        st.caption(f"Ollama 연결됨 · {MODEL}")
+        return True
+
+    st.caption(f"Ollama 연결됨 · {MODEL} 모델 다운로드 필요")
+    if st.button("모델 다운로드", type="primary", help="인터넷 연결과 약 2.5GB의 다운로드 용량이 필요합니다."):
+        progress = st.progress(0.0, "모델 파일을 내려받고 있어요.")
+        try:
+            with closing(pull_progress()) as updates:
+                for fraction in updates:
+                    progress.progress(fraction, "모델 파일을 내려받고 있어요.")
+        except OllamaError as error:
+            st.error(str(error))
+        else:
+            st.rerun()
+        finally:
+            progress.empty()
+    return False
+
+
 def render_local_ai(notes):
     st.subheader("로컬 AI")
     if not local_access():
         st.info("로컬 AI를 사용하려면 이 PC에서 Start-AllBlue.cmd로 AllBlue를 실행해 주세요.")
         return
-    st.caption(f"이 PC의 Ollama · {MODEL}")
+    if not model_ready():
+        return
     include_context = st.checkbox(
         "저장한 투자 원칙과 보유 비중 참고",
         help=f"메모 앞 {NOTE_LIMIT:,}자와 최근 조회한 비중 상위 {HOLDING_LIMIT}개 종목을 답변에 사용합니다.",
@@ -109,15 +101,17 @@ def render_local_ai(notes):
     history = st.session_state.get(CHAT_KEY, [])
     if history:
         st.button("대화 지우기", on_click=clear_chat)
-    for message in history:
-        with st.chat_message(message["role"]):
-            st.markdown(message["content"])
+    thread = st.container(height=365 if history else "content", border=False, autoscroll=True)
+    with thread:
+        for message in history:
+            with st.chat_message(message["role"]):
+                st.markdown(message["content"])
 
     question = st.chat_input("로컬 AI에 질문하세요", key="allblue_ollama_question", max_chars=750)
     if not question or not question.strip():
         return
     question = question.strip()
-    with st.chat_message("user"):
+    with thread.chat_message("user"):
         st.markdown(question)
 
     prompt = question
@@ -136,14 +130,13 @@ def render_local_ai(notes):
         *recent,
         {"role": "user", "content": prompt},
     ]
-    with st.chat_message("assistant"):
+    with thread.chat_message("assistant"):
         try:
-            with st.spinner("Ollama가 답변을 만들고 있어요."):
-                answer = ask_ollama(messages)
+            with st.spinner("Ollama가 답변을 만들고 있어요."), closing(chat_fragments(messages)) as reply:
+                answer = st.write_stream(reply).strip()
         except OllamaError as error:
             st.error(str(error))
             return
-        st.markdown(answer)
     st.session_state[CHAT_KEY] = [
         *history[-10:],
         {"role": "user", "content": question},

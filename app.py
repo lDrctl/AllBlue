@@ -19,8 +19,7 @@ def investment_notes():
         initial = path.read_text(encoding="utf-8") if path.exists() else ""
     except (OSError, UnicodeError):
         st.error("저장한 투자 원칙을 읽지 못했어요.")
-        render_local_ai("")
-        return
+        return ""
     with st.form("investment_notes"):
         notes = st.text_area("내 투자 원칙", value=initial, height=230)
         if st.form_submit_button("투자 원칙 저장", type="primary"):
@@ -32,8 +31,8 @@ def investment_notes():
             else:
                 initial = notes
                 st.success("이 PC에 저장했어요.")
-    st.divider()
-    render_local_ai(initial)
+    st.caption("왼쪽 로컬 AI 패널에서 저장한 투자 원칙을 참고할 수 있어요.")
+    return initial
 
 
 st.set_page_config(page_title="AllBlue", layout="wide")
@@ -57,4 +56,6 @@ with toss:
 with analysis:
     stock_analysis(token)
 with notes:
-    investment_notes()
+    principles = investment_notes()
+with st.sidebar:
+    render_local_ai(principles)
