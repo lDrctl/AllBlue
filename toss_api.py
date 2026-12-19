@@ -1,6 +1,6 @@
 """Read-only Toss Securities Open API client."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from time import time
@@ -34,6 +34,8 @@ class TossHolding:
     value: Decimal
     gain: Decimal
     return_rate: Decimal
+    purchase_amount: Decimal | None = None
+    quoted_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -116,15 +118,79 @@ def fetch_holdings(token, account):
         rows = _request("GET", "/api/v1/holdings", token=token, account=account)["result"]["items"]
         if not isinstance(rows, list):
             raise TypeError
-        return [
-            TossHolding(row["name"], row["symbol"], row["currency"], amount(row["quantity"]),
-                        amount(row["averagePurchasePrice"]), amount(row["lastPrice"]),
-                        amount(row["marketValue"]["amount"]), amount(row["profitLoss"]["amount"]),
-                        amount(row["profitLoss"]["rate"]))
-            for row in rows
-        ]
+        holdings = []
+        for row in rows:
+            value = row["marketValue"]
+            profit = row["profitLoss"]
+            if not isinstance(value, dict):
+                raise TypeError
+            purchase = value.get("purchaseAmount")
+            holdings.append(TossHolding(
+                name=row["name"],
+                symbol=row["symbol"],
+                currency=row["currency"],
+                quantity=amount(row["quantity"]),
+                average_price=amount(row["averagePurchasePrice"]),
+                last_price=amount(row["lastPrice"]),
+                value=amount(value["amount"]),
+                gain=amount(profit["amount"]),
+                return_rate=amount(profit["rate"]),
+                purchase_amount=amount(purchase) if purchase is not None else None,
+            ))
+        return holdings
     except (TypeError, ValueError, KeyError, InvalidOperation):
         raise TossApiError("토스증권 보유 종목을 읽지 못했어요.") from None
+
+
+def _price_batch(token, symbols):
+    try:
+        rows = _request("GET", "/api/v1/prices", token=token, params={"symbols": ",".join(symbols)})["result"]
+    except (TossApiError, KeyError):
+        return {}
+    if not isinstance(rows, list):
+        return {}
+
+    quotes = {}
+    for row in rows:
+        try:
+            price = amount(row["lastPrice"])
+            stamp = datetime.fromisoformat(row["timestamp"])
+            symbol, currency = row["symbol"], row["currency"]
+        except (TypeError, ValueError, KeyError, InvalidOperation):
+            continue
+        if symbol not in symbols or currency not in ("KRW", "USD") or stamp.utcoffset() is None or price <= 0:
+            continue
+        key = symbol, currency
+        existing = quotes.get(key)
+        if existing is None or stamp > existing[1]:
+            quotes[key] = (price, stamp)
+    return quotes
+
+
+def refresh_holding_prices(token: str, holdings: list[TossHolding]) -> list[TossHolding]:
+    """Reprice the freshly fetched positions with the dated market quote when available."""
+    symbols = list(dict.fromkeys(item.symbol for item in holdings))
+    quotes = {}
+    for start in range(0, len(symbols), 200):
+        quotes.update(_price_batch(token, symbols[start:start + 200]))
+
+    refreshed = []
+    for item in holdings:
+        quote = quotes.get((item.symbol, item.currency))
+        if quote is None:
+            refreshed.append(item)
+            continue
+        price, stamp = quote
+        if price == item.last_price:
+            refreshed.append(replace(item, quoted_at=stamp))
+            continue
+
+        cost = item.purchase_amount if item.purchase_amount is not None else item.value - item.gain
+        value = item.quantity * price
+        gain = value - cost
+        rate = gain / cost if cost > 0 else item.return_rate
+        refreshed.append(replace(item, last_price=price, value=value, gain=gain, return_rate=rate, quoted_at=stamp))
+    return refreshed
 
 
 def fetch_exchange_rate(token):

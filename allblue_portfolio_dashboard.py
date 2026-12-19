@@ -204,6 +204,7 @@ def render_portfolio(holdings, fetched_at, fx, buying_power, *, currency_key, cu
         if not holdings:
             st.info("이 계좌에 보유 종목이 없어요.")
             return
+        st.caption("시세 시각은 한국 시간이에요. ‘잔고값’은 시세 시각을 확인할 수 없어 잔고 API의 가격을 표시한 종목이에요.")
         if show_krw and any(item.currency == "USD" for item in holdings):
             if totals.shares is None:
                 st.caption("환율을 조회하면 달러 종목의 금액도 원화로 표시돼요.")

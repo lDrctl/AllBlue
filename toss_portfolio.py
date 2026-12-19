@@ -10,8 +10,11 @@ from pathlib import Path
 
 import streamlit as st
 
-from allblue_portfolio_dashboard import render_home, render_portfolio
-from toss_api import BuyingPower, ExchangeRate, TossApiError, TossHolding, fetch_buying_power, fetch_exchange_rate, fetch_holdings
+from allblue_portfolio_dashboard import KST, render_home, render_portfolio
+from toss_api import (
+    BuyingPower, ExchangeRate, TossApiError, TossHolding, fetch_buying_power, fetch_exchange_rate, fetch_holdings,
+    refresh_holding_prices,
+)
 from toss_login import connection_controls, reset_toss_session
 
 
@@ -54,11 +57,16 @@ def load_snapshot():
     stamp, payload = saved
     data = json.loads(payload)
     try:
-        holdings = [
-            TossHolding(**{name: record[name] for name in ("name", "symbol", "currency")},
-                        **{name: Decimal(record[name]) for name in HOLDING_NUMBERS})
-            for record in data["holdings"]
-        ]
+        holdings = []
+        for record in data["holdings"]:
+            purchase = record.get("purchase_amount")
+            quote_time = record.get("quoted_at")
+            holdings.append(TossHolding(
+                **{name: record[name] for name in ("name", "symbol", "currency")},
+                **{name: Decimal(record[name]) for name in HOLDING_NUMBERS},
+                purchase_amount=Decimal(purchase) if purchase is not None else None,
+                quoted_at=datetime.fromisoformat(quote_time) if quote_time else None,
+            ))
         rate = data.get("fx")
         fx = ExchangeRate(Decimal(rate["rate"]), datetime.fromisoformat(rate["time"])) if rate else None
         cash = data.get("buying_power") or {}
@@ -102,6 +110,7 @@ def _row(item, show_krw, fx):
         "평가금액": _money(item.value * rate, currency),
         "평가손익": _money(item.gain * rate, currency, signed=True),
         "수익률": f"{item.return_rate:+.2%}",
+        "시세 시각": item.quoted_at.astimezone(KST).strftime("%m/%d %H:%M:%S") if item.quoted_at else "잔고값",
     }
 
 
@@ -120,9 +129,10 @@ def display_portfolio(holdings, fetched_at, fx, buying_power, *, currency_key):
 
 def refresh_toss_holdings(token, account):
     try:
-        with st.spinner("보유 종목을 불러오는 중이에요."):
+        with st.spinner("보유 종목과 현재가를 조회하고 있어요."):
             rows = fetch_holdings(token, account)
             stamp = datetime.now(timezone.utc)
+            rows = refresh_holding_prices(token, rows)
             fx = fetch_exchange_rate(token)
             cash = fetch_buying_power(token, account)
     except TossApiError as error:
@@ -140,7 +150,7 @@ def refresh_toss_holdings(token, account):
 
 def display_saved_portfolio():
     if st.session_state.pop(REFRESHED, False):
-        st.toast("보유 종목을 새로 조회했어요.")
+        st.toast("보유 종목 조회를 완료했어요.")
     render_home(load_snapshot, display_portfolio, refresh_toss_holdings)
 
 
