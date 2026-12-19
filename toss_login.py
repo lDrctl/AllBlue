@@ -14,6 +14,7 @@ CHECKED = "toss_login_checked"
 EXPIRES = "toss_login_expires"
 ERROR = "toss_login_error"
 NOTICE = "toss_login_notice"
+REFRESH_ON_CONNECT = "toss_refresh_on_connect"
 
 
 def _has_saved():
@@ -36,11 +37,12 @@ def _activate(login, accounts):
     st.session_state["toss_connection"] = (login.token, accounts)
     st.session_state[EXPIRES] = login.expires_at
     st.session_state[CHECKED] = True
+    st.session_state[REFRESH_ON_CONNECT] = len(accounts) == 1
     st.session_state.pop(ERROR, None)
 
 
 def reset_toss_session():
-    for key in ("toss_connection", "toss_snapshot", EXPIRES, ERROR, NOTICE):
+    for key in ("toss_connection", "toss_snapshot", EXPIRES, ERROR, NOTICE, REFRESH_ON_CONNECT):
         st.session_state.pop(key, None)
     st.session_state[CHECKED] = True
 

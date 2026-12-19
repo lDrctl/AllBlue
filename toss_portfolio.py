@@ -125,7 +125,7 @@ def refresh_toss_holdings(token, account):
             fx = fetch_exchange_rate(token)
             cash = fetch_buying_power(token, account)
     except TossApiError as error:
-        st.error(str(error))
+        st.error(f"보유 종목을 새로 조회하지 못했어요. {error}")
         return
     st.session_state["toss_snapshot"] = account, rows, stamp, fx, cash
     try:
