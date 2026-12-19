@@ -4,6 +4,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from local_ai import render_local_ai
 from market_home import market_home
 from portfolio import manual_dashboard
 from stock_analysis import stock_analysis
@@ -18,6 +19,7 @@ def investment_notes():
         initial = path.read_text(encoding="utf-8") if path.exists() else ""
     except (OSError, UnicodeError):
         st.error("저장한 투자 원칙을 읽지 못했어요.")
+        render_local_ai("")
         return
     with st.form("investment_notes"):
         notes = st.text_area("내 투자 원칙", value=initial, height=230)
@@ -28,7 +30,10 @@ def investment_notes():
             except OSError:
                 st.error("투자 원칙을 저장하지 못했어요.")
             else:
+                initial = notes
                 st.success("이 PC에 저장했어요.")
+    st.divider()
+    render_local_ai(initial)
 
 
 st.set_page_config(page_title="AllBlue", layout="wide")
